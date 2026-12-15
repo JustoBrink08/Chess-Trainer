@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChessReps — Opening Repertoire Trainer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">♞</span>
+      <div>
+        <h1>ChessReps</h1>
+        <p class="brand-sub">Opening Repertoire Trainer</p>
+      </div>
+    </div>
+
+    <div class="mode-switch" role="tablist" aria-label="Training Mode">
+      <button id="modeLearnBtn" class="mode-btn active" role="tab" aria-selected="true" data-mode="learn">
+        Learn
+      </button>
+      <button id="modePracticeBtn" class="mode-btn" role="tab" aria-selected="false" data-mode="practice">
+        Practice &amp; Drill
+      </button>
+    </div>
+
+    <div class="header-stats">
+      <div class="stat-pill" title="Lines due for spaced-repetition review">
+        <span class="stat-label">Due</span>
+        <span id="statDue" class="stat-value">0</span>
+      </div>
+      <div class="stat-pill" title="Current mistake-free drill streak (Best)">
+        <span class="stat-label">Streak</span>
+        <span id="statStreak" class="stat-value">0</span>
+      </div>
+      <div class="stat-pill" title="Lines with 6+ day retention interval">
+        <span class="stat-label">Mastered</span>
+        <span id="statMastered" class="stat-value">0</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Sidebar: Opening Catalog -->
+    <aside class="sidebar">
+      <div class="sidebar-controls">
+        <input id="searchInput" type="search" placeholder="Search openings, lines, ECO..." autocomplete="off" />
+        <div class="filter-row" role="group" aria-label="Filter lines">
+          <button class="filter-chip active" data-filter="all">All</button>
+          <button class="filter-chip" data-filter="w">White</button>
+          <button class="filter-chip" data-filter="b">Black</button>
+          <button class="filter-chip" data-filter="due">Due</button>
+        </div>
+      </div>
+
+      <div id="openingList" class="opening-list"></div>
+
+      <div class="sidebar-footer">
+        <button id="addCustomBtn" class="btn btn-secondary btn-full">+ Add Custom Line (PGN)</button>
+      </div>
+    </aside>
+
+    <!-- Center: Interactive Chessboard -->
+    <section class="board-stage">
+      <div class="board-header">
+        <div class="line-meta">
+          <span id="lineColorDot" class="color-dot w" title="Playing as White"></span>
+          <div>
+            <div class="opening-kicker">
+              <span id="lineOpening">Italian Game</span>
+              <span id="lineEco" class="eco-badge">C54</span>
+            </div>
+            <h2 id="lineTitle">Giuoco Piano — c3 &amp; d4 Center</h2>
+          </div>
+        </div>
+        <div class="board-actions">
+          <button id="flipBoardBtn" class="btn btn-ghost" title="Flip board (F)">⇅ Flip</button>
+          <button id="resetLineBtn" class="btn btn-ghost" title="Restart line (R)">↺ Reset</button>
+        </div>
+      </div>
+
+      <div id="boardWrapper" class="board-wrapper">
+        <div id="chessboard" class="chessboard" aria-label="Interactive chessboard"></div>
+        <svg id="boardArrowOverlay" class="board-arrow-overlay" viewBox="0 0 800 800" aria-hidden="true"></svg>
+      </div>
+
+      <div class="board-footer">
+        <span id="turnPrompt" class="turn-prompt">White to move</span>
+        <span id="progressText" class="progress-text">0 / 0 moves</span>
+      </div>
+    </section>
+
+    <!-- Right Panel: Coach Notes, Practice/Drill Controls & Move List -->
+    <aside class="inspector">
+      <!-- Sub-mode toggle shown in Practice & Drill Mode -->
+      <div id="practiceSubmodeBar" class="submode-bar hidden">
+        <button class="submode-btn active" data-submode="srs">Spaced Repetition</button>
+        <button class="submode-btn" data-submode="drill">Streak Drill</button>
+      </div>
+
+      <!-- Progress bar -->
+      <div class="progress-track" aria-hidden="true">
+        <div id="progressBar" class="progress-fill"></div>
+      </div>
+
+      <!-- Coach / Feedback Card -->
+      <div id="coachCard" class="coach-card">
+        <div class="coach-header">
+          <span id="coachBadge" class="coach-badge">KEY IDEA</span>
+          <span id="coachMoveTag" class="coach-move-tag"></span>
+        </div>
+        <p id="coachText" class="coach-text">Play the highlighted move to begin the line.</p>
+      </div>
+
+      <!-- Completion & Spaced Repetition Rating Card -->
+      <div id="completionCard" class="completion-card hidden">
+        <div id="completionTitle" class="completion-title">Line Complete!</div>
+        <p id="completionSummary" class="completion-summary"></p>
+
+        <div id="srsRatingRow" class="srs-row hidden">
+          <span class="srs-label">Schedule next review:</span>
+          <div class="srs-buttons">
+            <button class="srs-btn srs-again" data-quality="1">Again <small>1m</small></button>
+            <button class="srs-btn srs-hard" data-quality="2">Hard <small id="hardEta">12h</small></button>
+            <button class="srs-btn srs-good" data-quality="3">Good <small id="goodEta">1d</small></button>
+            <button class="srs-btn srs-easy" data-quality="4">Easy <small id="easyEta">4d</small></button>
+          </div>
+        </div>
+
+        <div class="completion-actions">
+          <button id="retryLineBtn" class="btn btn-secondary">Retry</button>
+          <button id="nextLineBtn" class="btn btn-primary">Next Line →</button>
+        </div>
+      </div>
+
+      <!-- Move List -->
+      <div class="moves-panel">
+        <div class="moves-header">
+          <span>Line Notation</span>
+          <label id="autoHintToggleWrap" class="hint-toggle">
+            <input id="autoHintToggle" type="checkbox" checked />
+            <span>Show Move Guide</span>
+          </label>
+        </div>
+        <div id="moveList" class="move-list"></div>
+      </div>
+
+      <!-- Bottom Controls -->
+      <div class="controls-bar">
+        <button id="prevMoveBtn" class="btn btn-secondary" title="Step back (←)">← Back</button>
+        <button id="hintOrNextBtn" class="btn btn-secondary" title="Next move / Hint">Hint</button>
+        <button id="quickNextBtn" class="btn btn-primary" title="Next line">Next →</button>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Custom PGN Line Modal -->
+  <div id="customModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="customModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="customModalTitle">Add Custom Opening Line</h3>
+        <button id="closeModalBtn" class="btn btn-ghost" aria-label="Close">✕</button>
+      </div>
+      <form id="customLineForm" class="modal-form">
+        <label>
+          Opening Name
+          <input id="customOpening" type="text" placeholder="e.g. Caro-Kann Fantasy" required />
+        </label>
+        <label>
+          Line Name
+          <input id="customName" type="text" placeholder="e.g. 3.f3 Main Line" required />
+        </label>
+        <div class="form-row">
+          <label>
+            Play As
+            <select id="customColor">
+              <option value="w">White</option>
+              <option value="b">Black</option>
+            </select>
+          </label>
+          <label>
+            ECO (optional)
+            <input id="customEco" type="text" placeholder="B12" maxlength="5" />
+          </label>
+        </div>
+        <label>
+          PGN / Moves
+          <textarea id="customPgn" rows="4" placeholder="1. e4 c6 2. d4 d5 3. f3 dxe4 4. fxe4 e5" required></textarea>
+        </label>
+        <p id="customFormError" class="form-error hidden"></p>
+        <div class="modal-actions">
+          <button type="button" id="cancelModalBtn" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Line</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="chess-engine.js"></script>
+  <script src="pieces.js"></script>
+  <script src="srs.js"></script>
+  <script src="openings.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

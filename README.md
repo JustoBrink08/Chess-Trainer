@@ -1,2 +1,11 @@
 # Chess-Trainer
-Lines for all openings to practice memory
+
+Opening repertoire trainer with **Learn Mode** (move-by-move coaching notes) and **Practice & Drill Mode** (spaced repetition + streak drill).
+
+## Launch
+
+Run one command and your browser opens automatically:
+
+```bash
+python3 serve.py
+```
