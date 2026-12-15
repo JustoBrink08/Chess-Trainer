@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const { ChessGame, FILES, RANKS, sqToCoord, parsePgnMoves } = window.ChessEngine;
+  const { ChessGame, FILES, RANKS, sqToCoord, parsePgnMoves, rankMoves } = window.ChessEngine;
   const { PIECE_SVGS } = window.PIECE_SVGS ? window : { PIECE_SVGS: globalThis.PIECE_SVGS };
   const { scheduleReview, isDue, formatInterval, cardStatus } = window.SRS;
 
@@ -10,7 +10,7 @@
   const STORAGE_CUSTOM = 'chessreps_custom_v1';
 
   const state = {
-    mode: 'learn',       // 'learn' | 'practice'
+    mode: 'learn',       // 'learn' | 'practice' | 'randomize'
     submode: 'srs',      // 'srs' | 'drill'
     filter: 'all',       // 'all' | 'w' | 'b' | 'due'
     search: '',
@@ -18,6 +18,7 @@
     srs: loadJson(STORAGE_SRS, {}),
     stats: loadJson(STORAGE_STATS, { streak: 0, bestStreak: 0 }),
     currentLineId: null,
+    randomRun: null,
     flipped: false,
     game: new ChessGame(),
     ply: 0,
@@ -38,6 +39,7 @@
   const el = {
     modeLearnBtn: document.getElementById('modeLearnBtn'),
     modePracticeBtn: document.getElementById('modePracticeBtn'),
+    modeRandomizeBtn: document.getElementById('modeRandomizeBtn'),
     statDue: document.getElementById('statDue'),
     statStreak: document.getElementById('statStreak'),
     statMastered: document.getElementById('statMastered'),
@@ -113,8 +115,23 @@
   }
 
   function currentLine() {
+    if (state.mode === 'randomize' && state.randomRun) return state.randomRun;
     const lines = allLines();
     return lines.find((l) => l.id === state.currentLineId) || lines[0];
+  }
+
+  function formatEval(cp) {
+    if (Math.abs(cp) >= 90000) return cp > 0 ? '+M' : '-M';
+    const val = (cp / 100).toFixed(2);
+    return cp >= 0 ? `+${val}` : val;
+  }
+
+  function lineTargetPlies(line) {
+    return state.mode === 'randomize' ? line.targetPlies : line.moves.length;
+  }
+
+  function isRunCompleted(line) {
+    return state.ply >= lineTargetPlies(line) || state.game.isCheckmate() || state.game.isStalemate();
   }
 
   function boardBottomIsBlack() {
@@ -134,10 +151,15 @@
   }
 
   function selectLine(lineId, keepFlip = false) {
+    if (state.mode === 'randomize') {
+      startRandomizedRun(lineId, keepFlip);
+      return;
+    }
     clearTimers();
     const lines = allLines();
     const line = lines.find((l) => l.id === lineId) || lines[0];
     state.currentLineId = line.id;
+    state.randomRun = null;
     if (!keepFlip) state.flipped = false;
     state.game = new ChessGame();
     state.ply = 0;
@@ -154,10 +176,77 @@
     maybePlayOpponentTurn();
   }
 
+  function startRandomizedRun(preferredLineId = null, keepFlip = false, exactStartPly = null) {
+    clearTimers();
+    const pool = filteredLines();
+    const all = allLines();
+    const candidates = pool.length > 0 ? pool : all;
+    let line;
+    if (preferredLineId) {
+      line = all.find((l) => l.id === preferredLineId) || candidates[0];
+    } else {
+      const others = candidates.length > 1 ? candidates.filter((l) => l.id !== state.currentLineId) : candidates;
+      line = others[Math.floor(Math.random() * others.length)];
+    }
+
+    let startPly = exactStartPly;
+    if (startPly === null) {
+      const userPlies = [];
+      for (let p = 0; p < line.moves.length; p++) {
+        if ((p % 2 === 0 ? 'w' : 'b') === line.color) userPlies.push(p);
+      }
+      const deepPlies = userPlies.filter((p) => p >= 2);
+      const plyChoices = deepPlies.length > 0 ? deepPlies : userPlies;
+      startPly = plyChoices.length > 0
+        ? plyChoices[Math.floor(Math.random() * plyChoices.length)]
+        : (line.color === 'w' ? 0 : 1);
+    }
+
+    const g = new ChessGame();
+    let last = null;
+    const prefix = [];
+    for (let i = 0; i < startPly && i < line.moves.length; i++) {
+      const mv = g.makeMove(line.moves[i]);
+      if (!mv) break;
+      prefix.push(mv.san);
+      last = { from: mv.from, to: mv.to };
+    }
+
+    state.currentLineId = line.id;
+    if (!keepFlip) state.flipped = false;
+    state.game = g;
+    state.ply = prefix.length;
+    state.maxReachedPly = prefix.length;
+    state.selectedSq = null;
+    state.lastMove = last;
+    state.errorSq = null;
+    state.hintShown = false;
+    state.mistakes = 0;
+    state.ratedThisRun = false;
+    state.feedback = null;
+    state.randomRun = {
+      id: line.id,
+      opening: line.opening,
+      name: `${line.name} · Random @ ${Math.floor(prefix.length / 2) + 1}`,
+      eco: line.eco,
+      color: line.color,
+      startPly: prefix.length,
+      targetPlies: prefix.length + 7,
+      moves: prefix,
+      notes: line.notes || {},
+    };
+
+    renderAll();
+  }
+
   function jumpToPly(targetPly) {
     clearTimers();
     const line = currentLine();
-    const clamped = Math.max(0, Math.min(targetPly, line.moves.length));
+    const minPly = state.mode === 'randomize' ? line.startPly : 0;
+    const clamped = Math.max(minPly, Math.min(targetPly, line.moves.length));
+    if (state.mode === 'randomize') {
+      line.moves = line.moves.slice(0, clamped);
+    }
     const g = new ChessGame();
     let last = null;
     for (let i = 0; i < clamped; i++) {
@@ -177,6 +266,13 @@
 
   function expectedMoveObj() {
     const line = currentLine();
+    if (state.mode === 'randomize') {
+      if (!isUserTurn() || isRunCompleted(line)) return null;
+      const res = rankMoves(state.game);
+      if (res.bestMoves.length === 0) return null;
+      const top = res.bestMoves[0];
+      return { ...top.move, san: top.san, score: top.score };
+    }
     if (state.ply >= line.moves.length) return null;
     const san = line.moves[state.ply];
     const parsed = state.game.parseSan(san);
@@ -185,31 +281,126 @@
 
   function isUserTurn() {
     const line = currentLine();
-    return state.ply < line.moves.length && state.game.turn === line.color;
+    return !isRunCompleted(line) && state.game.turn === line.color;
   }
 
   function maybePlayOpponentTurn() {
     const line = currentLine();
-    if (state.ply >= line.moves.length) return;
+    if (isRunCompleted(line)) return;
     if (state.game.turn === line.color) return;
 
     state.opponentTimer = setTimeout(() => {
       state.opponentTimer = null;
-      const san = line.moves[state.ply];
+      let san = null;
+      if (state.mode === 'randomize') {
+        const prefix = line.moves;
+        const bookSet = new Set();
+        for (const l of allLines()) {
+          if (l.moves.length > state.ply && prefix.every((m, idx) => l.moves[idx] === m)) {
+            bookSet.add(l.moves[state.ply]);
+          }
+        }
+        const bookMoves = Array.from(bookSet);
+        if (bookMoves.length > 0 && Math.random() < 0.7) {
+          san = bookMoves[Math.floor(Math.random() * bookMoves.length)];
+        } else {
+          const res = rankMoves(state.game, 3, 25);
+          if (res.bestMoves.length > 0) {
+            const topPool = res.bestMoves.slice(0, 3);
+            san = topPool[Math.floor(Math.random() * topPool.length)].san;
+          }
+        }
+      } else {
+        san = line.moves[state.ply];
+      }
+
+      if (!san) return;
       const played = state.game.makeMove(san);
       if (!played) return;
+      if (state.mode === 'randomize') {
+        line.moves.push(played.san);
+      }
       state.ply += 1;
       state.maxReachedPly = Math.max(state.maxReachedPly, state.ply);
       state.lastMove = { from: played.from, to: played.to };
       state.selectedSq = null;
       state.hintShown = false;
-      renderAll();
+      if (isRunCompleted(line)) {
+        onLineCompleted();
+      } else {
+        renderAll();
+      }
     }, 280);
+  }
+
+  function triggerBoardShake(toSq) {
+    state.errorSq = toSq;
+    el.boardWrapper.classList.remove('shake');
+    void el.boardWrapper.offsetWidth;
+    el.boardWrapper.classList.add('shake');
+
+    if (state.errorTimer) clearTimeout(state.errorTimer);
+    state.errorTimer = setTimeout(() => {
+      state.errorSq = null;
+      renderBoard();
+    }, 550);
   }
 
   function attemptUserMove(fromSq, toSq) {
     if (!isUserTurn()) return false;
     const line = currentLine();
+
+    if (state.mode === 'randomize') {
+      const evalRes = rankMoves(state.game);
+      if (evalRes.ranked.length === 0) return false;
+      const bestMatch = evalRes.bestMoves.find((r) => r.move.from === fromSq && r.move.to === toSq);
+      const playedEntry = bestMatch || evalRes.ranked.find((r) => r.move.from === fromSq && r.move.to === toSq);
+      if (!playedEntry) return false;
+
+      if (bestMatch) {
+        const played = state.game.makeMove(bestMatch.move);
+        if (!played) return false;
+        line.moves.push(played.san);
+        state.ply += 1;
+        state.maxReachedPly = Math.max(state.maxReachedPly, state.ply);
+        state.lastMove = { from: played.from, to: played.to };
+        state.selectedSq = null;
+        state.errorSq = null;
+        state.hintShown = false;
+
+        const altSans = evalRes.bestMoves.slice(0, 3).map((m) => m.san);
+        state.feedback = {
+          kind: 'success',
+          badge: 'BEST ENGINE MOVE',
+          tag: `${played.san} (${formatEval(bestMatch.score)})`,
+          text: evalRes.bestMoves.length > 1
+            ? `Top engine choice (best moves: ${altSans.join(', ')}).`
+            : 'Only best engine move — great find!',
+        };
+
+        if (isRunCompleted(line)) {
+          onLineCompleted();
+        } else {
+          renderAll();
+          maybePlayOpponentTurn();
+        }
+        return true;
+      }
+
+      state.mistakes += 1;
+      state.selectedSq = null;
+      const top = evalRes.ranked[0];
+      state.feedback = {
+        kind: 'error',
+        badge: 'TRY AGAIN',
+        tag: `${playedEntry.san} (${formatEval(playedEntry.score)}) ✕`,
+        text: `Not a best engine move. Best: ${top.san} (${formatEval(top.score)}).`,
+      };
+      triggerBoardShake(toSq);
+      renderAll();
+      return false;
+    }
+
     const exp = expectedMoveObj();
     if (!exp) return false;
 
@@ -261,7 +452,6 @@
     // Wrong move
     state.mistakes += 1;
     state.selectedSq = null;
-    state.errorSq = toSq;
     if (state.mode === 'practice' && state.submode === 'drill' && state.stats.streak > 0) {
       state.stats.streak = 0;
       saveJson(STORAGE_STATS, state.stats);
@@ -276,16 +466,7 @@
         : `Not ${played.san}. Try another move or click Hint.`,
     };
 
-    el.boardWrapper.classList.remove('shake');
-    void el.boardWrapper.offsetWidth;
-    el.boardWrapper.classList.add('shake');
-
-    if (state.errorTimer) clearTimeout(state.errorTimer);
-    state.errorTimer = setTimeout(() => {
-      state.errorSq = null;
-      renderBoard();
-    }, 550);
-
+    triggerBoardShake(toSq);
     renderAll();
     return false;
   }
@@ -311,6 +492,10 @@
   }
 
   function goToNextLine() {
+    if (state.mode === 'randomize') {
+      startRandomizedRun();
+      return;
+    }
     const line = currentLine();
     // Auto-record SRS review if user finished a Practice (SRS) run and clicked Next directly
     if (
@@ -392,6 +577,8 @@
     el.modeLearnBtn.setAttribute('aria-selected', String(state.mode === 'learn'));
     el.modePracticeBtn.classList.toggle('active', state.mode === 'practice');
     el.modePracticeBtn.setAttribute('aria-selected', String(state.mode === 'practice'));
+    el.modeRandomizeBtn.classList.toggle('active', state.mode === 'randomize');
+    el.modeRandomizeBtn.setAttribute('aria-selected', String(state.mode === 'randomize'));
 
     el.practiceSubmodeBar.classList.toggle('hidden', state.mode !== 'practice');
     el.submodeBtns.forEach((btn) => {
@@ -451,12 +638,12 @@
     el.lineEco.textContent = line.eco || 'PGN';
     el.lineTitle.textContent = line.name;
 
-    const total = line.moves.length;
+    const total = lineTargetPlies(line);
     el.progressText.textContent = `${state.ply} / ${total} plies`;
     el.progressBar.style.width = total > 0 ? `${Math.round((state.ply / total) * 100)}%` : '0%';
 
     el.turnPrompt.className = 'turn-prompt';
-    if (state.ply >= total) {
+    if (isRunCompleted(line)) {
       el.turnPrompt.textContent = 'Line completed';
       el.turnPrompt.classList.add('ok');
     } else if (isUserTurn()) {
@@ -569,7 +756,7 @@
 
   function renderCoachAndCompletion() {
     const line = currentLine();
-    const completed = state.ply >= line.moves.length;
+    const completed = isRunCompleted(line);
 
     el.coachCard.className = 'coach-card';
     if (state.feedback) {
@@ -584,6 +771,10 @@
       el.coachBadge.textContent = 'KEY IDEA';
       el.coachMoveTag.textContent = exp && state.autoHint ? exp.san : '';
       el.coachText.textContent = note || (exp ? `Play ${exp.san} to continue the line.` : 'Line complete.');
+    } else if (state.mode === 'randomize') {
+      el.coachBadge.textContent = 'RANDOMIZE · ENGINE';
+      el.coachMoveTag.textContent = '';
+      el.coachText.textContent = 'Find a best engine move from this randomized position. Opponent replies dynamically.';
     } else {
       el.coachBadge.textContent = state.submode === 'srs' ? 'SPACED REP' : 'STREAK DRILL';
       el.coachMoveTag.textContent = '';
@@ -600,6 +791,14 @@
       el.completionSummary.textContent = `You walked through all ${line.moves.length} plies of ${line.name}. Switch to Practice & Drill to lock it into memory.`;
       el.srsRatingRow.classList.add('hidden');
       el.nextLineBtn.textContent = 'Practice Now →';
+    } else if (state.mode === 'randomize') {
+      const clean = state.mistakes === 0;
+      el.completionTitle.textContent = clean ? 'Perfect Engine Run!' : `Random Drill Complete (${state.mistakes} mistake${state.mistakes > 1 ? 's' : ''})`;
+      el.completionSummary.textContent = clean
+        ? 'Every move matched the engine’s top choices!'
+        : `Finished with ${state.mistakes} mistake${state.mistakes > 1 ? 's' : ''}. Retry this position or jump to a new random line.`;
+      el.srsRatingRow.classList.add('hidden');
+      el.nextLineBtn.textContent = 'Next Random →';
     } else if (state.submode === 'srs') {
       const clean = state.mistakes === 0;
       el.completionTitle.textContent = clean ? 'Clean Recall!' : `Completed (${state.mistakes} mistake${state.mistakes > 1 ? 's' : ''})`;
@@ -657,7 +856,8 @@
 
   function renderBottomControls() {
     const line = currentLine();
-    el.prevMoveBtn.disabled = state.ply === 0;
+    const minPly = state.mode === 'randomize' ? line.startPly : 0;
+    el.prevMoveBtn.disabled = state.ply <= minPly;
     if (state.mode === 'learn') {
       el.hintOrNextBtn.textContent = 'Step →';
       el.hintOrNextBtn.disabled = state.ply >= line.moves.length;
@@ -773,11 +973,16 @@
   // --- UI Event Wiring ---
   function setMode(mode) {
     state.mode = mode;
-    selectLine(state.currentLineId, true);
+    if (mode === 'randomize') {
+      startRandomizedRun(null, true);
+    } else {
+      selectLine(state.currentLineId, true);
+    }
   }
 
   el.modeLearnBtn.addEventListener('click', () => setMode('learn'));
   el.modePracticeBtn.addEventListener('click', () => setMode('practice'));
+  el.modeRandomizeBtn.addEventListener('click', () => setMode('randomize'));
 
   el.submodeBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -804,8 +1009,20 @@
     renderBoard();
   });
 
-  el.resetLineBtn.addEventListener('click', () => selectLine(state.currentLineId, true));
-  el.retryLineBtn.addEventListener('click', () => selectLine(state.currentLineId, true));
+  el.resetLineBtn.addEventListener('click', () => {
+    if (state.mode === 'randomize' && state.randomRun) {
+      startRandomizedRun(state.randomRun.id, true, state.randomRun.startPly);
+    } else {
+      selectLine(state.currentLineId, true);
+    }
+  });
+  el.retryLineBtn.addEventListener('click', () => {
+    if (state.mode === 'randomize' && state.randomRun) {
+      startRandomizedRun(state.randomRun.id, true, state.randomRun.startPly);
+    } else {
+      selectLine(state.currentLineId, true);
+    }
+  });
   el.nextLineBtn.addEventListener('click', () => {
     if (state.mode === 'learn') {
       state.mode = 'practice';
@@ -817,11 +1034,12 @@
   el.quickNextBtn.addEventListener('click', goToNextLine);
 
   el.prevMoveBtn.addEventListener('click', () => {
-    if (state.ply === 0) return;
     const line = currentLine();
+    const minPly = state.mode === 'randomize' ? line.startPly : 0;
+    if (state.ply <= minPly) return;
     // Step back to user's previous turn when possible
     let target = state.ply - 1;
-    while (target > 0 && (target % 2 === 0 ? 'w' : 'b') !== line.color) {
+    while (target > minPly && (target % 2 === 0 ? 'w' : 'b') !== line.color) {
       target -= 1;
     }
     jumpToPly(target);

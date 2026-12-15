@@ -6,13 +6,18 @@ function assert(cond, msg) {
   if (!cond) throw new Error('Assertion failed: ' + msg);
 }
 
-const { ChessGame, parsePgnMoves, coordToSq } = globalThis.ChessEngine;
+const { ChessGame, parsePgnMoves, coordToSq, rankMoves } = globalThis.ChessEngine;
 const { scheduleReview, isDue, cardStatus } = globalThis.SRS;
 const OPENINGS = globalThis.OPENINGS;
 
-// 1. Validate every built-in opening line replays legally & roundtrips SAN
-assert(Array.isArray(OPENINGS) && OPENINGS.length >= 20, 'Expected >= 20 opening lines');
+// 1. Validate every built-in opening line replays legally & roundtrips SAN, and >= 6 lines per opening
+assert(Array.isArray(OPENINGS) && OPENINGS.length >= 100, 'Expected >= 100 opening lines');
+const openingCounts = {};
+const seenIds = new Set();
 for (const line of OPENINGS) {
+  assert(!seenIds.has(line.id), `Duplicate opening id "${line.id}"`);
+  seenIds.add(line.id);
+  openingCounts[line.opening] = (openingCounts[line.opening] || 0) + 1;
   const g = new ChessGame();
   for (let i = 0; i < line.moves.length; i++) {
     const san = line.moves[i];
@@ -20,6 +25,9 @@ for (const line of OPENINGS) {
     assert(mv !== null, `${line.id} ply ${i + 1}: illegal move "${san}"`);
     assert(mv.san === san, `${line.id} ply ${i + 1}: SAN mismatch "${mv.san}" !== "${san}"`);
   }
+}
+for (const [opening, count] of Object.entries(openingCounts)) {
+  assert(count >= 6, `${opening} should have >= 6 lines, found ${count}`);
 }
 
 // 2. Fool's mate checkmate detection
@@ -72,4 +80,18 @@ assert(uiE4 && uiE4.san === 'e4', 'UI coordinate move e2->e4 should succeed');
 const uiE5 = uiGame.makeMove({ from: coordToSq('e7'), to: coordToSq('e5') });
 assert(uiE5 && uiE5.san === 'e5', 'UI coordinate move e7->e5 should succeed');
 
-print(`All tests passed (${OPENINGS.length} opening lines verified).`);
+// 8. Engine rankMoves finds winning tactics, mate-in-1, and sound opening moves
+const tacticGame = new ChessGame();
+for (const m of ['e4', 'e5', 'Qh5', 'g6']) tacticGame.makeMove(m);
+const tacticRes = rankMoves(tacticGame);
+assert(tacticRes.bestMoves.length === 1 && tacticRes.bestMoves[0].san === 'Qxe5+', 'Engine should find Qxe5+ fork');
+
+const mateGame = new ChessGame();
+for (const m of ['f3', 'e5', 'g4']) mateGame.makeMove(m);
+const mateRes = rankMoves(mateGame);
+assert(mateRes.bestMoves.length === 1 && mateRes.bestMoves[0].san === 'Qh4#', 'Engine should find Qh4# mate-in-1');
+
+const openingEval = rankMoves(new ChessGame());
+assert(openingEval.bestMoves.length >= 2, 'Starting position should allow multiple top opening moves');
+
+print(`All tests passed (${OPENINGS.length} opening lines across ${Object.keys(openingCounts).length} openings verified).`);

@@ -451,6 +451,201 @@
     return { ok: true, moves };
   }
 
+  // --- Lightweight Alpha-Beta Engine Evaluation for Randomize Mode ---
+  const PIECE_VALUES = { P: 100, N: 320, B: 330, R: 500, Q: 900, K: 0 };
+
+  // Piece-square tables from White's perspective (row 0 = rank 8, row 7 = rank 1)
+  const PST = {
+    P: [
+       0,  0,  0,  0,  0,  0,  0,  0,
+      50, 50, 50, 50, 50, 50, 50, 50,
+      10, 10, 20, 30, 30, 20, 10, 10,
+       5,  5, 10, 27, 27, 10,  5,  5,
+       0,  0,  0, 24, 24,  0,  0,  0,
+       5, -5,-10,  4,  4,-10, -5,  5,
+       5, 10, 10,-22,-22, 10, 10,  5,
+       0,  0,  0,  0,  0,  0,  0,  0,
+    ],
+    N: [
+      -50,-40,-30,-30,-30,-30,-40,-50,
+      -40,-20,  0,  0,  0,  0,-20,-40,
+      -30,  0, 10, 15, 15, 10,  0,-30,
+      -30,  5, 15, 20, 20, 15,  5,-30,
+      -30,  0, 15, 20, 20, 15,  0,-30,
+      -30,  5, 12, 15, 15, 12,  5,-30,
+      -40,-20,  0,  5,  5,  0,-20,-40,
+      -50,-40,-30,-30,-30,-30,-40,-50,
+    ],
+    B: [
+      -20,-10,-10,-10,-10,-10,-10,-20,
+      -10,  0,  0,  0,  0,  0,  0,-10,
+      -10,  0,  8, 10, 10,  8,  0,-10,
+      -10,  6,  6, 12, 12,  6,  6,-10,
+      -10,  0, 12, 12, 12, 12,  0,-10,
+      -10, 10, 10, 10, 10, 10, 10,-10,
+      -10,  8,  0,  0,  0,  0,  8,-10,
+      -20,-10,-10,-10,-10,-10,-10,-20,
+    ],
+    R: [
+       0,  0,  0,  0,  0,  0,  0,  0,
+       5, 10, 10, 10, 10, 10, 10,  5,
+      -5,  0,  0,  0,  0,  0,  0, -5,
+      -5,  0,  0,  0,  0,  0,  0, -5,
+      -5,  0,  0,  0,  0,  0,  0, -5,
+      -5,  0,  0,  0,  0,  0,  0, -5,
+      -5,  0,  0,  0,  0,  0,  0, -5,
+       0,  0,  0,  5,  5,  0,  0,  0,
+    ],
+    Q: [
+      -20,-10,-10, -5, -5,-10,-10,-20,
+      -10,  0,  0,  0,  0,  0,  0,-10,
+      -10,  0,  5,  5,  5,  5,  0,-10,
+       -5,  0,  5,  5,  5,  5,  0, -5,
+        0,  0,  5,  5,  5,  5,  0, -5,
+      -10,  5,  5,  5,  5,  5,  0,-10,
+      -10,  0,  5,  0,  0,  0,  0,-10,
+      -20,-10,-10, -5, -5,-10,-10,-20,
+    ],
+    K: [
+      -30,-40,-40,-50,-50,-40,-40,-30,
+      -30,-40,-40,-50,-50,-40,-40,-30,
+      -30,-40,-40,-50,-50,-40,-40,-30,
+      -30,-40,-40,-50,-50,-40,-40,-30,
+      -20,-30,-30,-40,-40,-30,-30,-20,
+      -10,-20,-20,-20,-20,-20,-20,-10,
+       20, 20,  0,  0,  0,  0, 20, 20,
+       20, 30, 10,  0,  0, 10, 30, 20,
+    ],
+  };
+
+  function staticEval(game) {
+    let score = 0; // positive = White advantage
+    let wBishops = 0;
+    let bBishops = 0;
+    const wPawnFiles = [0, 0, 0, 0, 0, 0, 0, 0];
+    const bPawnFiles = [0, 0, 0, 0, 0, 0, 0, 0];
+
+    for (let sq = 0; sq < 64; sq++) {
+      const p = game.board[sq];
+      if (!p) continue;
+      const color = p[0];
+      const type = p[1];
+      const r = sq >> 3;
+      const c = sq & 7;
+      const pstSq = color === 'w' ? sq : (7 - r) * 8 + c;
+      const val = PIECE_VALUES[type] + PST[type][pstSq];
+      if (color === 'w') {
+        score += val;
+        if (type === 'B') wBishops += 1;
+        if (type === 'P') wPawnFiles[c] += 1;
+      } else {
+        score -= val;
+        if (type === 'B') bBishops += 1;
+        if (type === 'P') bPawnFiles[c] += 1;
+      }
+    }
+
+    if (wBishops >= 2) score += 25;
+    if (bBishops >= 2) score -= 25;
+
+    for (let f = 0; f < 8; f++) {
+      if (wPawnFiles[f] > 1) score -= 12 * (wPawnFiles[f] - 1);
+      if (bPawnFiles[f] > 1) score += 12 * (bPawnFiles[f] - 1);
+    }
+
+    return game.turn === 'w' ? score : -score;
+  }
+
+  function moveOrderScore(m) {
+    let s = 0;
+    if (m.captured) s += 1000 + 10 * PIECE_VALUES[m.captured[1]] - PIECE_VALUES[m.piece[1]];
+    if (m.promo) s += 900 + PIECE_VALUES[m.promo];
+    if (m.castling) s += 120;
+    const pstSq = m.piece[0] === 'w' ? m.to : (7 - (m.to >> 3)) * 8 + (m.to & 7);
+    const fromPstSq = m.piece[0] === 'w' ? m.from : (7 - (m.from >> 3)) * 8 + (m.from & 7);
+    s += PST[m.piece[1]][pstSq] - PST[m.piece[1]][fromPstSq];
+    return s;
+  }
+
+  function quiescence(game, alpha, beta, qPly) {
+    const standPat = staticEval(game);
+    if (standPat >= beta) return beta;
+    if (standPat > alpha) alpha = standPat;
+    if (qPly >= 4) return alpha;
+
+    const tactical = game
+      .legalMoves()
+      .filter((m) => m.captured || m.promo === 'Q')
+      .sort((a, b) => moveOrderScore(b) - moveOrderScore(a));
+
+    for (const m of tactical) {
+      const next = game.clone();
+      next._applyRaw(m);
+      const score = -quiescence(next, -beta, -alpha, qPly + 1);
+      if (score >= beta) return beta;
+      if (score > alpha) alpha = score;
+    }
+    return alpha;
+  }
+
+  function negamax(game, depth, alpha, beta, ply) {
+    const legal = game.legalMoves();
+    if (legal.length === 0) {
+      return game.inCheck() ? -100000 + ply : 0;
+    }
+    if (depth <= 0) {
+      return quiescence(game, alpha, beta, 0);
+    }
+
+    legal.sort((a, b) => moveOrderScore(b) - moveOrderScore(a));
+
+    let best = -1000000;
+    for (const m of legal) {
+      const next = game.clone();
+      next._applyRaw(m);
+      const score = -negamax(next, depth - 1, -beta, -alpha, ply + 1);
+      if (score > best) best = score;
+      if (score > alpha) alpha = score;
+      if (alpha >= beta) break;
+    }
+    return best;
+  }
+
+  const evalCache = new Map();
+
+  function positionKey(game) {
+    const c = game.castling;
+    return `${game.board.join(',')}|${game.turn}|${c.wK ? 1 : 0}${c.wQ ? 1 : 0}${c.bK ? 1 : 0}${c.bQ ? 1 : 0}|${game.ep ?? '-'}`;
+  }
+
+  // shortcut: depth-3 alpha-beta + qsearch without transposition table, upgrade to TT + depth 4+ if deeper tactics needed
+  function rankMoves(game, depth = 3, threshold = 20) {
+    const key = `${positionKey(game)}|d${depth}`;
+    let ranked = evalCache.get(key);
+    if (!ranked) {
+      const legal = game.legalMoves();
+      legal.sort((a, b) => moveOrderScore(b) - moveOrderScore(a));
+      ranked = legal.map((m) => {
+        const next = game.clone();
+        next._applyRaw(m);
+        const score = -negamax(next, depth - 1, -1000000, 1000000, 1);
+        return { move: m, san: game.moveToSan(m, legal), score };
+      });
+      ranked.sort((a, b) => b.score - a.score);
+      if (evalCache.size >= 64) {
+        evalCache.delete(evalCache.keys().next().value);
+      }
+      evalCache.set(key, ranked);
+    }
+
+    if (ranked.length === 0) {
+      return { ranked: [], bestScore: 0, bestMoves: [] };
+    }
+    const bestScore = ranked[0].score;
+    const bestMoves = ranked.filter((r) => r.score >= bestScore - threshold);
+    return { ranked, bestScore, bestMoves };
+  }
+
   const api = {
     START_FEN,
     FILES,
@@ -459,6 +654,7 @@
     sqToCoord,
     coordToSq,
     parsePgnMoves,
+    rankMoves,
   };
 
   root.ChessEngine = api;
