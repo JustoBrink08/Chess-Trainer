@@ -126,12 +126,11 @@
     return cp >= 0 ? `+${val}` : val;
   }
 
-  function lineTargetPlies(line) {
-    return state.mode === 'randomize' ? line.targetPlies : line.moves.length;
-  }
-
   function isRunCompleted(line) {
-    return state.ply >= lineTargetPlies(line) || state.game.isCheckmate() || state.game.isStalemate();
+    if (state.mode === 'randomize') {
+      return state.game.isCheckmate() || state.game.isStalemate();
+    }
+    return state.ply >= line.moves.length || state.game.isCheckmate() || state.game.isStalemate();
   }
 
   function boardBottomIsBlack() {
@@ -176,7 +175,7 @@
     maybePlayOpponentTurn();
   }
 
-  function startRandomizedRun(preferredLineId = null, keepFlip = false, exactStartPly = null) {
+  function startRandomizedRun(preferredLineId = null, keepFlip = false) {
     clearTimers();
     const pool = filteredLines();
     const all = allLines();
@@ -189,36 +188,13 @@
       line = others[Math.floor(Math.random() * others.length)];
     }
 
-    let startPly = exactStartPly;
-    if (startPly === null) {
-      const userPlies = [];
-      for (let p = 0; p < line.moves.length; p++) {
-        if ((p % 2 === 0 ? 'w' : 'b') === line.color) userPlies.push(p);
-      }
-      const deepPlies = userPlies.filter((p) => p >= 2);
-      const plyChoices = deepPlies.length > 0 ? deepPlies : userPlies;
-      startPly = plyChoices.length > 0
-        ? plyChoices[Math.floor(Math.random() * plyChoices.length)]
-        : (line.color === 'w' ? 0 : 1);
-    }
-
-    const g = new ChessGame();
-    let last = null;
-    const prefix = [];
-    for (let i = 0; i < startPly && i < line.moves.length; i++) {
-      const mv = g.makeMove(line.moves[i]);
-      if (!mv) break;
-      prefix.push(mv.san);
-      last = { from: mv.from, to: mv.to };
-    }
-
     state.currentLineId = line.id;
     if (!keepFlip) state.flipped = false;
-    state.game = g;
-    state.ply = prefix.length;
-    state.maxReachedPly = prefix.length;
+    state.game = new ChessGame();
+    state.ply = 0;
+    state.maxReachedPly = 0;
     state.selectedSq = null;
-    state.lastMove = last;
+    state.lastMove = null;
     state.errorSq = null;
     state.hintShown = false;
     state.mistakes = 0;
@@ -227,22 +203,22 @@
     state.randomRun = {
       id: line.id,
       opening: line.opening,
-      name: `${line.name} · Random @ ${Math.floor(prefix.length / 2) + 1}`,
+      name: `${line.name} (Random)`,
       eco: line.eco,
       color: line.color,
-      startPly: prefix.length,
-      targetPlies: prefix.length + 7,
-      moves: prefix,
+      firstMove: line.moves[0] || null,
+      moves: [],
       notes: line.notes || {},
     };
 
     renderAll();
+    maybePlayOpponentTurn();
   }
 
   function jumpToPly(targetPly) {
     clearTimers();
     const line = currentLine();
-    const minPly = state.mode === 'randomize' ? line.startPly : 0;
+    const minPly = state.mode === 'randomize' && line.color === 'b' ? 1 : 0;
     const clamped = Math.max(minPly, Math.min(targetPly, line.moves.length));
     if (state.mode === 'randomize') {
       line.moves = line.moves.slice(0, clamped);
@@ -293,21 +269,31 @@
       state.opponentTimer = null;
       let san = null;
       if (state.mode === 'randomize') {
-        const prefix = line.moves;
-        const bookSet = new Set();
-        for (const l of allLines()) {
-          if (l.moves.length > state.ply && prefix.every((m, idx) => l.moves[idx] === m)) {
-            bookSet.add(l.moves[state.ply]);
-          }
-        }
-        const bookMoves = Array.from(bookSet);
-        if (bookMoves.length > 0 && Math.random() < 0.7) {
-          san = bookMoves[Math.floor(Math.random() * bookMoves.length)];
+        if (state.ply === 0 && line.firstMove) {
+          san = line.firstMove;
         } else {
-          const res = rankMoves(state.game, 3, 25);
-          if (res.bestMoves.length > 0) {
-            const topPool = res.bestMoves.slice(0, 3);
-            san = topPool[Math.floor(Math.random() * topPool.length)].san;
+          const prefix = line.moves;
+          const all = allLines();
+          const sameOpening = all.filter((l) => l.opening === line.opening);
+          const collectBook = (source) => {
+            const set = new Set();
+            for (const l of source) {
+              if (l.moves.length > state.ply && prefix.every((m, idx) => l.moves[idx] === m)) {
+                set.add(l.moves[state.ply]);
+              }
+            }
+            return Array.from(set);
+          };
+          let bookMoves = collectBook(sameOpening);
+          if (bookMoves.length === 0) bookMoves = collectBook(all);
+          if (bookMoves.length > 0 && Math.random() < 0.7) {
+            san = bookMoves[Math.floor(Math.random() * bookMoves.length)];
+          } else {
+            const res = rankMoves(state.game, 3, 25);
+            if (res.bestMoves.length > 0) {
+              const topPool = res.bestMoves.slice(0, 3);
+              san = topPool[Math.floor(Math.random() * topPool.length)].san;
+            }
           }
         }
       } else {
@@ -638,9 +624,14 @@
     el.lineEco.textContent = line.eco || 'PGN';
     el.lineTitle.textContent = line.name;
 
-    const total = lineTargetPlies(line);
-    el.progressText.textContent = `${state.ply} / ${total} plies`;
-    el.progressBar.style.width = total > 0 ? `${Math.round((state.ply / total) * 100)}%` : '0%';
+    if (state.mode === 'randomize') {
+      el.progressText.textContent = `${state.ply} plies`;
+      el.progressBar.style.width = isRunCompleted(line) ? '100%' : '0%';
+    } else {
+      const total = line.moves.length;
+      el.progressText.textContent = `${state.ply} / ${total} plies`;
+      el.progressBar.style.width = total > 0 ? `${Math.round((state.ply / total) * 100)}%` : '0%';
+    }
 
     el.turnPrompt.className = 'turn-prompt';
     if (isRunCompleted(line)) {
@@ -774,7 +765,7 @@
     } else if (state.mode === 'randomize') {
       el.coachBadge.textContent = 'RANDOMIZE · ENGINE';
       el.coachMoveTag.textContent = '';
-      el.coachText.textContent = 'Find a best engine move from this randomized position. Opponent replies dynamically.';
+      el.coachText.textContent = 'Start from move 1 and play a best engine move each turn. Opponent replies dynamically.';
     } else {
       el.coachBadge.textContent = state.submode === 'srs' ? 'SPACED REP' : 'STREAK DRILL';
       el.coachMoveTag.textContent = '';
@@ -856,7 +847,7 @@
 
   function renderBottomControls() {
     const line = currentLine();
-    const minPly = state.mode === 'randomize' ? line.startPly : 0;
+    const minPly = state.mode === 'randomize' && line.color === 'b' ? 1 : 0;
     el.prevMoveBtn.disabled = state.ply <= minPly;
     if (state.mode === 'learn') {
       el.hintOrNextBtn.textContent = 'Step →';
@@ -1011,14 +1002,14 @@
 
   el.resetLineBtn.addEventListener('click', () => {
     if (state.mode === 'randomize' && state.randomRun) {
-      startRandomizedRun(state.randomRun.id, true, state.randomRun.startPly);
+      startRandomizedRun(state.randomRun.id, true);
     } else {
       selectLine(state.currentLineId, true);
     }
   });
   el.retryLineBtn.addEventListener('click', () => {
     if (state.mode === 'randomize' && state.randomRun) {
-      startRandomizedRun(state.randomRun.id, true, state.randomRun.startPly);
+      startRandomizedRun(state.randomRun.id, true);
     } else {
       selectLine(state.currentLineId, true);
     }
@@ -1035,7 +1026,7 @@
 
   el.prevMoveBtn.addEventListener('click', () => {
     const line = currentLine();
-    const minPly = state.mode === 'randomize' ? line.startPly : 0;
+    const minPly = state.mode === 'randomize' && line.color === 'b' ? 1 : 0;
     if (state.ply <= minPly) return;
     // Step back to user's previous turn when possible
     let target = state.ply - 1;
