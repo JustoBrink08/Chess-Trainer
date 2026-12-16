@@ -206,7 +206,7 @@
       name: `${line.name} (Random)`,
       eco: line.eco,
       color: line.color,
-      firstMove: line.moves[0] || null,
+      bookMoves: line.moves.slice(),
       moves: [],
       notes: line.notes || {},
     };
@@ -240,10 +240,19 @@
     renderAll();
   }
 
+  function inRandomBookPhase(line) {
+    return state.mode === 'randomize' && state.ply < line.bookMoves.length;
+  }
+
   function expectedMoveObj() {
     const line = currentLine();
     if (state.mode === 'randomize') {
       if (!isUserTurn() || isRunCompleted(line)) return null;
+      if (inRandomBookPhase(line)) {
+        const san = line.bookMoves[state.ply];
+        const parsed = state.game.parseSan(san);
+        return parsed ? { ...parsed, san } : null;
+      }
       const res = rankMoves(state.game);
       if (res.bestMoves.length === 0) return null;
       const top = res.bestMoves[0];
@@ -269,31 +278,13 @@
       state.opponentTimer = null;
       let san = null;
       if (state.mode === 'randomize') {
-        if (state.ply === 0 && line.firstMove) {
-          san = line.firstMove;
+        if (inRandomBookPhase(line)) {
+          san = line.bookMoves[state.ply];
         } else {
-          const prefix = line.moves;
-          const all = allLines();
-          const sameOpening = all.filter((l) => l.opening === line.opening);
-          const collectBook = (source) => {
-            const set = new Set();
-            for (const l of source) {
-              if (l.moves.length > state.ply && prefix.every((m, idx) => l.moves[idx] === m)) {
-                set.add(l.moves[state.ply]);
-              }
-            }
-            return Array.from(set);
-          };
-          let bookMoves = collectBook(sameOpening);
-          if (bookMoves.length === 0) bookMoves = collectBook(all);
-          if (bookMoves.length > 0 && Math.random() < 0.7) {
-            san = bookMoves[Math.floor(Math.random() * bookMoves.length)];
-          } else {
-            const res = rankMoves(state.game, 3, 25);
-            if (res.bestMoves.length > 0) {
-              const topPool = res.bestMoves.slice(0, 3);
-              san = topPool[Math.floor(Math.random() * topPool.length)].san;
-            }
+          const res = rankMoves(state.game, 3, 25);
+          if (res.bestMoves.length > 0) {
+            const topPool = res.bestMoves.slice(0, 3);
+            san = topPool[Math.floor(Math.random() * topPool.length)].san;
           }
         }
       } else {
@@ -304,9 +295,20 @@
       const played = state.game.makeMove(san);
       if (!played) return;
       if (state.mode === 'randomize') {
+        const wasBook = inRandomBookPhase(line);
         line.moves.push(played.san);
+        state.ply += 1;
+        if (wasBook && !inRandomBookPhase(line)) {
+          state.feedback = {
+            kind: 'info',
+            badge: 'ENGINE ROUTE',
+            tag: played.san,
+            text: 'Opening complete — now find the best engine moves!',
+          };
+        }
+      } else {
+        state.ply += 1;
       }
-      state.ply += 1;
       state.maxReachedPly = Math.max(state.maxReachedPly, state.ply);
       state.lastMove = { from: played.from, to: played.to };
       state.selectedSq = null;
@@ -336,7 +338,7 @@
     if (!isUserTurn()) return false;
     const line = currentLine();
 
-    if (state.mode === 'randomize') {
+    if (state.mode === 'randomize' && !inRandomBookPhase(line)) {
       const evalRes = rankMoves(state.game);
       if (evalRes.ranked.length === 0) return false;
       const bestMatch = evalRes.bestMoves.find((r) => r.move.from === fromSq && r.move.to === toSq);
@@ -402,6 +404,7 @@
 
     if (isCorrect) {
       state.game = candidate;
+      if (state.mode === 'randomize') line.moves.push(played.san);
       state.ply += 1;
       state.maxReachedPly = Math.max(state.maxReachedPly, state.ply);
       state.lastMove = { from: played.from, to: played.to };
@@ -417,6 +420,16 @@
           tag: played.san,
           text: note || `Played ${played.san}.`,
         };
+      } else if (state.mode === 'randomize') {
+        const enteredEngine = !inRandomBookPhase(line);
+        state.feedback = {
+          kind: 'success',
+          badge: enteredEngine ? 'ENGINE ROUTE' : 'OPENING BOOK',
+          tag: played.san,
+          text: enteredEngine
+            ? 'Opening complete — now find the best engine moves!'
+            : (line.notes?.[state.ply - 1] || 'Good opening move — keep following the line.'),
+        };
       } else {
         state.feedback = {
           kind: 'success',
@@ -426,7 +439,7 @@
         };
       }
 
-      if (state.ply >= line.moves.length) {
+      if (isRunCompleted(line)) {
         onLineCompleted();
       } else {
         renderAll();
@@ -449,7 +462,9 @@
       tag: `${played.san} ✕`,
       text: state.mode === 'learn'
         ? `Expected ${exp.san}. ${line.notes?.[state.ply] || ''}`
-        : `Not ${played.san}. Try another move or click Hint.`,
+        : state.mode === 'randomize'
+          ? `Not ${played.san}. Play the ${line.opening} book move or click Hint.`
+          : `Not ${played.san}. Try another move or click Hint.`,
     };
 
     triggerBoardShake(toSq);
@@ -625,8 +640,13 @@
     el.lineTitle.textContent = line.name;
 
     if (state.mode === 'randomize') {
-      el.progressText.textContent = `${state.ply} plies`;
-      el.progressBar.style.width = isRunCompleted(line) ? '100%' : '0%';
+      if (inRandomBookPhase(line)) {
+        el.progressText.textContent = `Book ${state.ply} / ${line.bookMoves.length}`;
+        el.progressBar.style.width = `${Math.round((state.ply / line.bookMoves.length) * 100)}%`;
+      } else {
+        el.progressText.textContent = `Engine · ${state.ply} plies`;
+        el.progressBar.style.width = '100%';
+      }
     } else {
       const total = line.moves.length;
       el.progressText.textContent = `${state.ply} / ${total} plies`;
@@ -763,9 +783,12 @@
       el.coachMoveTag.textContent = exp && state.autoHint ? exp.san : '';
       el.coachText.textContent = note || (exp ? `Play ${exp.san} to continue the line.` : 'Line complete.');
     } else if (state.mode === 'randomize') {
-      el.coachBadge.textContent = 'RANDOMIZE · ENGINE';
+      const inBook = inRandomBookPhase(line);
+      el.coachBadge.textContent = inBook ? 'OPENING BOOK' : 'ENGINE ROUTE';
       el.coachMoveTag.textContent = '';
-      el.coachText.textContent = 'Start from move 1 and play a best engine move each turn. Opponent replies dynamically.';
+      el.coachText.textContent = inBook
+        ? 'Play the opening line from move 1 before entering randomized engine routes.'
+        : 'Opening complete — find a best engine move as the opponent plays randomized routes.';
     } else {
       el.coachBadge.textContent = state.submode === 'srs' ? 'SPACED REP' : 'STREAK DRILL';
       el.coachMoveTag.textContent = '';
